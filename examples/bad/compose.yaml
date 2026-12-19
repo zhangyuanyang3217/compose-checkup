@@ -1,0 +1,38 @@
+# A stack with almost every classic homelab mistake in it.
+# Run: compose-checkup examples/bad   (or --lang zh)
+services:
+  web:
+    image: nginx:latest
+    ports:
+      - "8080:80"
+    volumes:
+      - ./missing-data:/usr/share/nginx/html
+      - /var/run/docker.sock:/var/run/docker.sock
+    depends_on:
+      - db
+      - cache
+
+  api:
+    image: myapi
+    privileged: true
+    ports:
+      - "8080:3000"
+    environment:
+      - API_KEY
+      - EMPTY_SETTING=${EMPTY_SETTING}
+    volumes:
+      - /data
+
+  db:
+    image: postgres
+    restart: "no"
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+  worker:
+    image: redis:7.4-alpine
+    depends_on:
+      db:
+        condition: service_healthy

@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Smoke test the CLI on the good example
+        run: node bin/compose-checkup.js examples/good
+      - name: Smoke test JSON output on the bad example (must exit 1)
+        run: |
+          set +e
+          node bin/compose-checkup.js examples/bad --json > /tmp/report.json
+          test $? -eq 1
+          node -e "const r=require('/tmp/report.json'); if(r.summary.errors<1) process.exit(1)"

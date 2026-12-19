@@ -1,0 +1,42 @@
+{
+  "name": "compose-checkup",
+  "version": "0.1.0",
+  "description": "A friendly health check for your Docker Compose file — plain-language problems and fixes, in English and Chinese. 只读扫描 docker-compose，用人话告诉你哪里会出问题。",
+  "type": "module",
+  "bin": {
+    "compose-checkup": "bin/compose-checkup.js"
+  },
+  "main": "src/check.js",
+  "exports": {
+    ".": "./src/check.js"
+  },
+  "files": [
+    "bin",
+    "src",
+    "examples",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test",
+    "start": "node bin/compose-checkup.js"
+  },
+  "keywords": [
+    "docker",
+    "docker-compose",
+    "compose",
+    "homelab",
+    "self-hosted",
+    "linter",
+    "health-check",
+    "nas"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "yaml": "^2.6.0"
+  }
+}
