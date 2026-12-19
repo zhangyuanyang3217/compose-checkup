@@ -1,0 +1,31 @@
+name: Bug report
+description: compose-checkup crashed, or reported something plainly wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: compose
+    attributes:
+      label: Minimal Compose snippet
+      description: The smallest compose.yaml that reproduces it. Remove secrets!
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What compose-checkup printed
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected instead
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: compose-checkup version (compose-checkup --version)
+    validations:
+      required: true

@@ -1,5 +1,9 @@
 # 🩺 compose-checkup
 
+[![npm version](https://img.shields.io/npm/v/compose-checkup.svg)](https://www.npmjs.com/package/compose-checkup)
+[![CI](https://github.com/zhangyuanyang3217/compose-checkup/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangyuanyang3217/compose-checkup/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **给你的 Docker Compose 文件做个体检。** 它读取 `compose.yaml` + `.env`，
 用人话告诉你哪里会出问题、怎么修——在你运行 `docker compose up` 之前。
 
@@ -12,6 +16,7 @@
 - **双语。** 中英文报告（`--lang zh`），自动跟随系统语言。
 - **适合 CI。** `--json` 输出 + 明确的退出码。
 - **零配置。** 一条命令，不需要配置文件。
+- **可复制的修复片段。** `--fix-suggestions` 在报告末尾附上可直接粘贴的 YAML/shell 片段（依然只读）。
 
 ## 快速开始
 
@@ -24,7 +29,7 @@ npx compose-checkup ~/homelab/immich
 npx compose-checkup docker-compose.yml --lang zh
 ```
 
-需要 Node.js 18+。
+需要 Node.js 18+。检查前会解析 `include:` 和 `extends:`，继承来的服务也会一起检查。
 
 ## 输出长这样
 
@@ -54,9 +59,9 @@ npx compose-checkup docker-compose.yml --lang zh
 
 | 级别 | 检查项 |
 | --- | --- |
-| ✖ 错误 | YAML 语法错误（带行列号）、宿主端口冲突、挂载路径不存在、env_file 缺失、`${VAR}` 用了但 .env 没定义、必填 `${VAR:?...}` 缺失/为空、depends_on 不存在的服务、等 healthy 但对方没 healthcheck、container_name 重复、服务没有 image/build |
-| ⚠ 警告 | latest 或无标签镜像、没有重启策略（重启后回不来）、匿名卷、.env 空值、透传变量未定义、privileged 特权、挂载 Docker socket、挂载根目录 /、SYS_ADMIN/ALL 能力、network_mode: host |
-| ℹ 提示 | 被依赖的服务没有 healthcheck、命名卷未在顶层声明、数据绑定挂载记得纳入备份 |
+| ✖ 错误 | YAML 语法错误（带行列号）、宿主端口冲突（含端口范围）、挂载路径不存在、env_file 缺失、`${VAR}` 用了但 .env 没定义、必填 `${VAR:?...}` 缺失/为空、depends_on 不存在的服务、等 healthy 但对方没有能工作的 healthcheck、container_name 重复、服务没有 image/build、include/extends 目标缺失或循环、未声明的 secrets/configs/networks、secret/config 文件不存在、本地 build 目录不存在 |
+| ⚠ 警告 | latest 或无标签镜像、没有重启策略（重启后回不来）、匿名卷、.env 空值、透传变量未定义、privileged 特权、挂载 Docker socket、挂载根目录 /、SYS_ADMIN/ALL 能力、network_mode: host、healthcheck 没有 test、healthcheck 时长写法不合法、healthcheck timeout 不比 interval 短 |
+| ℹ 提示 | 被依赖的服务没有 healthcheck、命名卷未在顶层声明、数据绑定挂载记得纳入备份、只在某个 profile 下运行的服务 |
 
 ## 选项
 
@@ -71,6 +76,7 @@ npx compose-checkup docker-compose.yml --lang zh
   --env-file <路径> 要读取的 .env 文件（默认：Compose 文件旁边的 .env）
   --no-fs-check     不检查挂载路径在这台机器上是否存在（适合 CI）
   --strict          有警告也返回非零退出码
+  --fix-suggestions 在报告末尾附上可复制的修复片段
   --no-color        关闭彩色输出
   -h, --help        显示帮助
   -v, --version     显示版本
@@ -98,7 +104,7 @@ compose-checkup 查的是它上面那一层：YAML 合法、Compose 合法，但
 
 ## 参与贡献
 
-欢迎 issue 和 PR，尤其是：
+见 [CONTRIBUTING.md](CONTRIBUTING.md)。欢迎 issue 和 PR，尤其是：
 
 - **新规则**：你亲身踩过的坑（附一个能触发的最小 Compose 片段）。
 - **误报**：如果某个检查对实际没问题的配置报错了，那就是 bug，请附片段反馈。

@@ -1,0 +1,23 @@
+name: False positive
+description: A check fired on a setup that is actually fine
+labels: [false-positive]
+body:
+  - type: textarea
+    id: compose
+    attributes:
+      label: Minimal Compose snippet that triggers it
+      description: Remove secrets and anything private.
+      render: yaml
+    validations:
+      required: true
+  - type: textarea
+    id: why-fine
+    attributes:
+      label: Why is this setup actually fine?
+      description: What does Compose/Docker do with it in practice?
+    validations:
+      required: true
+  - type: input
+    id: rule
+    attributes:
+      label: Rule id from the report (e.g. port-conflict), if known

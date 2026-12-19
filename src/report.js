@@ -1,4 +1,4 @@
-import { messages, format } from "./i18n.js";
+import { messages, snippets, format } from "./i18n.js";
 import { summarize } from "./check.js";
 
 const COLORS = { error: "\x1b[31m", warning: "\x1b[33m", info: "\x1b[36m" };
@@ -7,7 +7,19 @@ const RESET = "\x1b[0m";
 const BOLD = "\x1b[1m";
 const DIM = "\x1b[2m";
 
-export function renderText({ file, findings, serviceCount }, lang, { color = true } = {}) {
+/** Copy-paste fix snippet for a finding, or null when the rule has none. */
+export function snippetFor(finding, lang) {
+  const t = messages[lang];
+  const template = t.rules[finding.rule]?.[2] || snippets[finding.rule];
+  if (!template) return null;
+  return format(template, { service: finding.service ?? "", ...finding.params });
+}
+
+export function renderText(
+  { file, findings, serviceCount },
+  lang,
+  { color = true, fixSuggestions = false } = {},
+) {
   const t = messages[lang];
   const paint = (code, s) => (color ? `${code}${s}${RESET}` : s);
   const counts = summarize(findings);
@@ -34,6 +46,21 @@ export function renderText({ file, findings, serviceCount }, lang, { color = tru
       format(t.summary, { ...counts, services: serviceCount }),
     ),
   );
+
+  if (fixSuggestions) {
+    const withSnippets = findings
+      .map((f) => ({ f, snippet: snippetFor(f, lang) }))
+      .filter((x) => x.snippet);
+    if (withSnippets.length > 0) {
+      lines.push("");
+      lines.push(paint(BOLD, t.fixSuggestionsTitle));
+      for (const { f, snippet } of withSnippets) {
+        lines.push("");
+        lines.push(paint(DIM, `# ${f.rule}${f.service ? ` (${f.service})` : ""}`));
+        lines.push(snippet);
+      }
+    }
+  }
   return lines.join("\n");
 }
 
@@ -52,6 +79,7 @@ export function renderJson({ file, findings, serviceCount }, lang) {
           service: f.service ?? null,
           message: format(title, f.params),
           fix: format(fix, f.params),
+          snippet: snippetFor(f, lang),
           params: f.params,
         };
       }),

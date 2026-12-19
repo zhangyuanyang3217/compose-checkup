@@ -78,13 +78,20 @@ export function parsePort(entry) {
   }
   if (entry && typeof entry === "object") {
     // Long syntax: { target, published, host_ip, protocol }
+    // `published` may be a range string like "8000-8010".
     const published = entry.published;
-    return {
+    const range =
+      typeof published === "string" ? published.match(/^(\d+)-(\d+)$/) : null;
+    const result = {
       hostIp: entry.host_ip || null,
-      hostPort: published === undefined ? null : Number(published),
+      hostPort:
+        published === undefined ? null : range ? Number(range[1]) : Number(published),
       containerPort: Number(entry.target),
       protocol: (entry.protocol || "tcp").toLowerCase(),
     };
+    if (range) result.hostPortEnd = Number(range[2]);
+    if (Number.isNaN(result.hostPort) || Number.isNaN(result.containerPort)) return null;
+    return result;
   }
   if (typeof entry !== "string") return null;
   let s = entry.trim();
@@ -99,14 +106,44 @@ export function parsePort(entry) {
   if (s.includes("${") || s.includes("$")) return null; // can't know statically
   const parts = s.split(":");
   const isPort = (v) => /^\d+$/.test(v) && Number(v) >= 1 && Number(v) <= 65535;
-  if (parts.length === 1 && isPort(parts[0])) {
-    return { hostIp: null, hostPort: null, containerPort: Number(parts[0]), protocol };
+  // A port or inclusive range "8000-8010" -> {start, end} or null.
+  const portRange = (v) => {
+    const m = String(v).match(/^(\d+)(?:-(\d+))?$/);
+    if (!m || !isPort(m[1]) || (m[2] && !isPort(m[2]))) return null;
+    const start = Number(m[1]);
+    const end = m[2] ? Number(m[2]) : start;
+    return end >= start ? { start, end } : null;
+  };
+  const withRange = (base, host, container) => {
+    if (host && host.end > host.start) base.hostPortEnd = host.end;
+    if (container && container.end > container.start) base.containerPortEnd = container.end;
+    return base;
+  };
+  if (parts.length === 1 && portRange(parts[0])) {
+    const c = portRange(parts[0]);
+    return withRange(
+      { hostIp: null, hostPort: null, containerPort: c.start, protocol },
+      null,
+      c,
+    );
   }
-  if (parts.length === 2 && isPort(parts[0]) && isPort(parts[1])) {
-    return { hostIp: null, hostPort: Number(parts[0]), containerPort: Number(parts[1]), protocol };
+  if (parts.length === 2 && portRange(parts[0]) && portRange(parts[1])) {
+    const h = portRange(parts[0]);
+    const c = portRange(parts[1]);
+    return withRange(
+      { hostIp: null, hostPort: h.start, containerPort: c.start, protocol },
+      h,
+      c,
+    );
   }
-  if (parts.length === 3 && isPort(parts[1]) && isPort(parts[2])) {
-    return { hostIp: parts[0], hostPort: Number(parts[1]), containerPort: Number(parts[2]), protocol };
+  if (parts.length === 3 && portRange(parts[1]) && portRange(parts[2])) {
+    const h = portRange(parts[1]);
+    const c = portRange(parts[2]);
+    return withRange(
+      { hostIp: parts[0], hostPort: h.start, containerPort: c.start, protocol },
+      h,
+      c,
+    );
   }
   // IPv6 host_ip form [::1]:8080:80
   const v6 = s.match(/^\[([^\]]+)\]:(\d+):(\d+)$/);
@@ -183,6 +220,77 @@ function envEntries(service) {
   return [];
 }
 
+/** Parse a Compose duration ("30s", "1m30s", "500ms") to seconds, or null. */
+export function parseDuration(value) {
+  if (typeof value === "number") return value; // bare number = seconds in some fields
+  if (typeof value !== "string") return null;
+  const s = value.trim();
+  if (!/^(\d+(?:\.\d+)?(us|µs|ms|s|m|h))+$/.test(s)) return null;
+  const unit = { us: 1e-6, "µs": 1e-6, ms: 1e-3, s: 1, m: 60, h: 3600 };
+  let total = 0;
+  for (const m of s.matchAll(/(\d+(?:\.\d+)?)(us|µs|ms|s|m|h)/g)) {
+    total += Number(m[1]) * unit[m[2]];
+  }
+  return total;
+}
+
+/** A healthcheck that will actually run (not disabled / NONE / test-less). */
+export function hasEffectiveHealthcheck(service) {
+  const hc = service && typeof service === "object" ? service.healthcheck : null;
+  if (!hc || typeof hc !== "object" || hc.disable === true) return false;
+  const test = hc.test;
+  if (test === undefined || test === null || test === "") return false;
+  if (Array.isArray(test)) {
+    if (test.length === 0) return false;
+    if (String(test[0]).toUpperCase() === "NONE") return false;
+  }
+  return true;
+}
+
+function profilesOf(service) {
+  if (!service || typeof service !== "object" || !Array.isArray(service.profiles)) return [];
+  return service.profiles.map(String);
+}
+
+/** Can two services ever run at the same time, given their profiles? */
+function canCoexist(a, b) {
+  const pa = profilesOf(a);
+  const pb = profilesOf(b);
+  if (pa.length === 0 || pb.length === 0) return true;
+  return pa.some((p) => pb.includes(p));
+}
+
+function mergeService(parent, child) {
+  const merged = { ...parent, ...child };
+  // environment: merge by name, child wins
+  if (parent.environment !== undefined && child.environment !== undefined) {
+    const env = {};
+    for (const e of envEntries(parent)) env[e.name] = e.value;
+    for (const e of envEntries(child)) env[e.name] = e.value;
+    merged.environment = env;
+  }
+  // list-ish keys: parent entries plus child's, de-duplicated
+  for (const key of ["ports", "volumes", "expose", "env_file", "secrets", "configs"]) {
+    if (Array.isArray(parent[key]) && Array.isArray(child[key])) {
+      const seen = new Set();
+      merged[key] = [...parent[key], ...child[key]].filter((item) => {
+        const k = JSON.stringify(item);
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    }
+  }
+  if (
+    parent.depends_on && typeof parent.depends_on === "object" && !Array.isArray(parent.depends_on) &&
+    child.depends_on && typeof child.depends_on === "object" && !Array.isArray(child.depends_on)
+  ) {
+    merged.depends_on = { ...parent.depends_on, ...child.depends_on };
+  }
+  delete merged.extends;
+  return merged;
+}
+
 /**
  * Analyze a Compose file.
  * @param {object} opts
@@ -191,9 +299,21 @@ function envEntries(service) {
  * @param {string} [opts.baseDir]    directory the Compose file lives in (for path checks)
  * @param {boolean} [opts.fsCheck]   check bind-mount/env_file paths exist (default true)
  * @param {(p:string)=>boolean} [opts.exists]  injectable existence check (tests)
+ * @param {(p:string)=>(string|null)} [opts.readFile]  read an included/extended
+ *        Compose file by absolute path; null = could not read. When omitted,
+ *        `include:`/`extends: {file:}` cannot be resolved and are reported.
+ * @param {string} [opts.composePath]  absolute path of the main file (cycle checks)
  * @returns {{findings: object[], serviceCount: number, services: string[]}}
  */
-export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = true, exists = existsSync }) {
+export function analyze({
+  composeText,
+  envText = "",
+  baseDir = ".",
+  fsCheck = true,
+  exists = existsSync,
+  readFile = null,
+  composePath = null,
+}) {
   const findings = [];
   const env = parseEnv(envText);
 
@@ -212,22 +332,158 @@ export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = tr
     return { findings, serviceCount: 0, services: [] };
   }
 
-  const services =
-    doc && typeof doc === "object" && doc.services && typeof doc.services === "object"
-      ? doc.services
-      : null;
+  if (!doc || typeof doc !== "object") {
+    findings.push(finding("error", "no-services"));
+    return { findings, serviceCount: 0, services: [] };
+  }
+
+  // --- resolve top-level `include:` (merged under the local file) ---
+  const allTexts = [composeText];
+  const loadDoc = (absPath, displayPath) => {
+    if (!readFile) {
+      findings.push(finding("warning", "include-not-loaded", { path: displayPath }));
+      return null;
+    }
+    const text = readFile(absPath);
+    if (text === null || text === undefined) {
+      findings.push(finding("error", "include-file-missing", { path: displayPath }));
+      return null;
+    }
+    allTexts.push(text);
+    try {
+      const parsed = parseYaml(text);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch (err) {
+      const pos = err.linePos?.[0] || {};
+      findings.push(
+        finding("error", "yaml-error", {
+          line: pos.line ?? "?",
+          column: pos.col ?? "?",
+          detail: `${displayPath}: ${String(err.message || err).split("\n")[0]}`,
+        }),
+      );
+      return null;
+    }
+  };
+
+  const resolveIncludes = (current, dir, seen) => {
+    if (!current.include) return current;
+    const merged = { ...current };
+    delete merged.include;
+    for (const entry of [].concat(current.include)) {
+      const paths =
+        typeof entry === "string"
+          ? [entry]
+          : [].concat(entry?.path || []);
+      const projectDir =
+        entry && typeof entry === "object" && entry.project_directory
+          ? path.resolve(dir, String(entry.project_directory))
+          : dir;
+      for (const p of paths) {
+        const abs = path.resolve(projectDir, String(p));
+        if (seen.has(abs)) {
+          findings.push(finding("error", "include-cycle", { path: String(p) }));
+          continue;
+        }
+        const included = loadDoc(abs, String(p));
+        if (!included) continue;
+        const resolved = resolveIncludes(included, path.dirname(abs), new Set([...seen, abs]));
+        for (const key of ["services", "volumes", "networks", "secrets", "configs"]) {
+          if (resolved[key] && typeof resolved[key] === "object") {
+            merged[key] = { ...resolved[key], ...(merged[key] || {}) };
+          }
+        }
+      }
+    }
+    return merged;
+  };
+
+  const seenFiles = new Set(composePath ? [path.resolve(composePath)] : []);
+  doc = resolveIncludes(doc, baseDir, seenFiles);
+
+  let services =
+    doc.services && typeof doc.services === "object" ? doc.services : null;
   if (!services || Object.keys(services).length === 0) {
     findings.push(finding("error", "no-services"));
     return { findings, serviceCount: 0, services: [] };
   }
 
+  // --- resolve `extends:` so inherited image/ports/volumes are checked ---
+  const resolveExtends = (name, service, seen) => {
+    if (!service || typeof service !== "object" || !service.extends) return service;
+    const ext =
+      typeof service.extends === "string"
+        ? { service: service.extends }
+        : service.extends;
+    const parentName = ext?.service ? String(ext.service) : null;
+    if (!parentName) return service;
+    let parent = null;
+    let parentKey = parentName;
+    if (ext.file) {
+      const abs = path.resolve(baseDir, String(ext.file));
+      parentKey = `${abs}#${parentName}`;
+      const parentDoc = loadDoc(abs, String(ext.file));
+      parent = parentDoc?.services?.[parentName] ?? null;
+      if (parentDoc && !parent) {
+        findings.push(
+          finding("error", "extends-missing", { service: name, other: parentName, file: String(ext.file) }, name),
+        );
+        return { ...service, extends: undefined };
+      }
+      if (!parentDoc) return { ...service, extends: undefined };
+    } else {
+      parent = services[parentName] ?? null;
+      if (!parent) {
+        findings.push(
+          finding("error", "extends-missing", { service: name, other: parentName, file: "" }, name),
+        );
+        return { ...service, extends: undefined };
+      }
+    }
+    if (seen.has(parentKey)) {
+      findings.push(finding("error", "extends-cycle", { service: name, other: parentName }, name));
+      return { ...service, extends: undefined };
+    }
+    const resolvedParent = resolveExtends(parentName, parent, new Set([...seen, parentKey]));
+    return mergeService(
+      resolvedParent && typeof resolvedParent === "object" ? resolvedParent : {},
+      service,
+    );
+  };
+  services = Object.fromEntries(
+    Object.entries(services).map(([name, svc]) => [name, resolveExtends(name, svc, new Set([name]))]),
+  );
+
   const serviceNames = Object.keys(services);
   const declaredVolumes = new Set(
     doc.volumes && typeof doc.volumes === "object" ? Object.keys(doc.volumes) : [],
   );
+  const declaredNetworks = new Set(
+    doc.networks && typeof doc.networks === "object" ? Object.keys(doc.networks) : [],
+  );
+  const declaredSecrets =
+    doc.secrets && typeof doc.secrets === "object" ? doc.secrets : {};
+  const declaredConfigs =
+    doc.configs && typeof doc.configs === "object" ? doc.configs : {};
 
-  // --- interpolation variables vs .env ---
-  for (const ref of findInterpolations(composeText)) {
+  // --- top-level secrets/configs backed by files that must exist ---
+  for (const [kind, declared] of [["secret", declaredSecrets], ["config", declaredConfigs]]) {
+    for (const [name, cfg] of Object.entries(declared)) {
+      if (!cfg || typeof cfg !== "object" || !cfg.file) continue;
+      const file = String(cfg.file);
+      if (file.includes("$")) continue;
+      if (fsCheck && !exists(path.resolve(baseDir, file))) {
+        findings.push(finding("error", `${kind}-file-missing`, { name, path: file }));
+      }
+    }
+  }
+
+  // --- interpolation variables vs .env (main + included/extended files) ---
+  const seenRefs = new Set();
+  for (const ref of allTexts.flatMap((text) => findInterpolations(text))) {
+    const refKey = `${ref.name}|${ref.required}|${ref.hasDefault}`;
+    if (seenRefs.has(refKey)) continue;
+    seenRefs.add(refKey);
     const defined = env.has(ref.name);
     const value = env.get(ref.name);
     if (ref.required && (!defined || value === "")) {
@@ -239,8 +495,8 @@ export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = tr
     }
   }
 
-  const publishedPorts = new Map(); // "ip|port|proto" -> {service, containerPort}
-  const containerNames = new Map();
+  const publishedPorts = []; // {service, serviceDef, hostIp, hostPort, hostPortEnd, protocol}
+  const containerNames = []; // {service, serviceDef, name}
   const dependedOn = new Set();
 
   for (const [name, rawService] of Object.entries(services)) {
@@ -252,6 +508,99 @@ export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = tr
 
     if (!service.image && !service.build) {
       findings.push(finding("error", "no-image-or-build", { service: name }, name));
+    }
+
+    // profiles: won't start on a plain `docker compose up`
+    const profiles = profilesOf(service);
+    if (profiles.length > 0) {
+      findings.push(
+        finding("info", "profile-only", { service: name, profiles: profiles.join(", ") }, name),
+      );
+    }
+
+    // build context must exist (local paths only)
+    if (service.build) {
+      const context =
+        typeof service.build === "string" ? service.build : service.build.context;
+      if (
+        context &&
+        !String(context).includes("$") &&
+        !/^(https?:|git@|git:\/\/)/.test(String(context)) &&
+        fsCheck &&
+        !exists(path.resolve(baseDir, String(context)))
+      ) {
+        findings.push(
+          finding("error", "build-context-missing", { service: name, path: String(context) }, name),
+        );
+      }
+    }
+
+    // healthcheck sanity
+    const hc = service.healthcheck;
+    if (hc && typeof hc === "object" && hc.disable !== true) {
+      if (!hasEffectiveHealthcheck(service)) {
+        findings.push(finding("warning", "healthcheck-no-test", { service: name }, name));
+      }
+      const durations = {};
+      for (const field of ["interval", "timeout", "start_period", "start_interval"]) {
+        if (hc[field] === undefined) continue;
+        const seconds = parseDuration(hc[field]);
+        if (seconds === null) {
+          findings.push(
+            finding(
+              "warning",
+              "healthcheck-bad-duration",
+              { service: name, field, value: String(hc[field]) },
+              name,
+            ),
+          );
+        } else {
+          durations[field] = seconds;
+        }
+      }
+      if (
+        durations.interval !== undefined &&
+        durations.timeout !== undefined &&
+        durations.timeout >= durations.interval
+      ) {
+        findings.push(
+          finding(
+            "warning",
+            "healthcheck-timeout-ge-interval",
+            { service: name, interval: String(hc.interval), timeout: String(hc.timeout) },
+            name,
+          ),
+        );
+      }
+    }
+
+    // secrets / configs references must be declared at top level
+    for (const [kind, declared] of [["secret", declaredSecrets], ["config", declaredConfigs]]) {
+      for (const entry of [].concat(service[`${kind}s`] || [])) {
+        const source =
+          typeof entry === "string" ? entry : entry?.source;
+        if (!source || String(source).includes("$")) continue;
+        if (!(String(source) in declared)) {
+          findings.push(
+            finding("error", `${kind}-undefined`, { service: name, name: String(source) }, name),
+          );
+        }
+      }
+    }
+
+    // networks referenced must be declared (Compose errors otherwise)
+    const networkNames = Array.isArray(service.networks)
+      ? service.networks.map(String)
+      : service.networks && typeof service.networks === "object"
+        ? Object.keys(service.networks)
+        : [];
+    for (const net of networkNames) {
+      if (net === "default" || net.includes("$")) continue;
+      if (!declaredNetworks.has(net)) {
+        findings.push(
+          finding("error", "network-undefined", { service: name, name: net }, name),
+        );
+      }
     }
 
     // image pinning
@@ -287,21 +636,23 @@ export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = tr
       findings.push(finding("warning", "host-network", { service: name }, name));
     }
 
-    // container_name duplicates
+    // container_name duplicates (only if the two can run at the same time)
     if (service.container_name) {
       const cname = String(service.container_name);
-      if (containerNames.has(cname)) {
+      const clash = containerNames.find(
+        (c) => c.name === cname && c.service !== name && canCoexist(c.serviceDef, service),
+      );
+      if (clash) {
         findings.push(
           finding(
             "error",
             "container-name-duplicate",
-            { service: containerNames.get(cname), other: name, name: cname },
+            { service: clash.service, other: name, name: cname },
             name,
           ),
         );
-      } else {
-        containerNames.set(cname, name);
       }
+      containerNames.push({ service: name, serviceDef: service, name: cname });
     }
 
     // ports
@@ -314,13 +665,19 @@ export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = tr
         continue;
       }
       if (port.hostPort === null) continue;
-      const clash = [...publishedPorts.values()].find(
+      const hostEnd = port.hostPortEnd ?? port.hostPort;
+      const clash = publishedPorts.find(
         (p) =>
-          p.hostPort === port.hostPort &&
+          p.service !== name &&
           p.protocol === port.protocol &&
-          (!p.hostIp || !port.hostIp || p.hostIp === port.hostIp),
+          p.hostPort <= hostEnd &&
+          port.hostPort <= p.hostPortEnd &&
+          (!p.hostIp || !port.hostIp || p.hostIp === port.hostIp) &&
+          canCoexist(p.serviceDef, service),
       );
-      if (clash && clash.service !== name) {
+      if (clash) {
+        const overlapStart = Math.max(clash.hostPort, port.hostPort);
+        const overlapEnd = Math.min(clash.hostPortEnd, hostEnd);
         findings.push(
           finding(
             "error",
@@ -328,23 +685,26 @@ export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = tr
             {
               service: clash.service,
               other: name,
-              port: port.hostPort,
+              port: overlapStart,
+              portLabel:
+                overlapEnd > overlapStart ? `${overlapStart}-${overlapEnd}` : String(overlapStart),
               protocol: port.protocol,
               containerPort: port.containerPort,
-              suggestion: port.hostPort + 1,
+              suggestion: overlapEnd + 1,
             },
             name,
           ),
         );
-      } else if (!clash) {
-        publishedPorts.set(`${name}|${port.hostIp || "*"}|${port.hostPort}|${port.protocol}`, {
-          service: name,
-          hostIp: port.hostIp,
-          hostPort: port.hostPort,
-          protocol: port.protocol,
-          containerPort: port.containerPort,
-        });
       }
+      publishedPorts.push({
+        service: name,
+        serviceDef: service,
+        hostIp: port.hostIp,
+        hostPort: port.hostPort,
+        hostPortEnd: hostEnd,
+        protocol: port.protocol,
+        containerPort: port.containerPort,
+      });
     }
 
     // volumes
@@ -424,7 +784,7 @@ export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = tr
         );
       } else if (dep.condition === "service_healthy") {
         const target = services[dep.name];
-        if (!target || typeof target !== "object" || !target.healthcheck) {
+        if (!hasEffectiveHealthcheck(target)) {
           findings.push(
             finding(
               "error",
@@ -441,7 +801,7 @@ export function analyze({ composeText, envText = "", baseDir = ".", fsCheck = tr
   // healthcheck tips for services others depend on
   for (const name of dependedOn) {
     const service = services[name];
-    if (service && typeof service === "object" && !service.healthcheck) {
+    if (service && typeof service === "object" && !hasEffectiveHealthcheck(service)) {
       const alreadyError = findings.some(
         (f) => f.rule === "depends-healthy-no-healthcheck" && f.params.other === name,
       );

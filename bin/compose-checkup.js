@@ -8,11 +8,13 @@ import { analyze, summarize } from "../src/check.js";
 import { renderText, renderJson } from "../src/report.js";
 import { messages, pickLang, format } from "../src/i18n.js";
 
-const VERSION = "0.1.0";
+const VERSION = JSON.parse(
+  readFileSync(new URL("../package.json", import.meta.url), "utf8"),
+).version;
 const COMPOSE_NAMES = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 
 function parseArgs(argv) {
-  const opts = { target: ".", json: false, lang: null, envFile: null, fsCheck: true, strict: false, color: true };
+  const opts = { target: ".", json: false, lang: null, envFile: null, fsCheck: true, strict: false, color: true, fixSuggestions: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     switch (arg) {
@@ -21,6 +23,7 @@ function parseArgs(argv) {
       case "--env-file": opts.envFile = argv[++i]; break;
       case "--no-fs-check": opts.fsCheck = false; break;
       case "--strict": opts.strict = true; break;
+      case "--fix-suggestions": opts.fixSuggestions = true; break;
       case "--no-color": opts.color = false; break;
       case "-h": case "--help": opts.help = true; break;
       case "-v": case "--version": opts.version = true; break;
@@ -77,6 +80,8 @@ const result = analyze({
   envText,
   baseDir,
   fsCheck: opts.fsCheck,
+  composePath: composeFile,
+  readFile: (p) => (existsSync(p) ? readFileSync(p, "utf8") : null),
 });
 
 const displayFile = path.relative(process.cwd(), composeFile) || composeFile;
@@ -84,7 +89,7 @@ if (opts.json) {
   console.log(renderJson({ file: displayFile, ...result }, lang));
 } else {
   const color = opts.color && process.stdout.isTTY && !process.env.NO_COLOR;
-  console.log(renderText({ file: displayFile, ...result }, lang, { color }));
+  console.log(renderText({ file: displayFile, ...result }, lang, { color, fixSuggestions: opts.fixSuggestions }));
 }
 
 const { errors, warnings } = summarize(result.findings);

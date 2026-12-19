@@ -1,5 +1,9 @@
 # 🩺 compose-checkup
 
+[![npm version](https://img.shields.io/npm/v/compose-checkup.svg)](https://www.npmjs.com/package/compose-checkup)
+[![CI](https://github.com/zhangyuanyang3217/compose-checkup/actions/workflows/ci.yml/badge.svg)](https://github.com/zhangyuanyang3217/compose-checkup/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **A friendly health check for your Docker Compose file.** It reads your
 `compose.yaml` + `.env` and tells you — in plain language, with a fix for
 every problem — what's going to break before you run `docker compose up`.
@@ -14,6 +18,7 @@ data go"*.
 - **Bilingual.** English and Chinese reports (`--lang zh`), auto-detected.
 - **CI-friendly.** `--json` output and meaningful exit codes.
 - **Zero config.** One command, no config file required.
+- **Copy-paste fixes.** `--fix-suggestions` appends ready-to-paste YAML/shell snippets (still read-only).
 
 ## Quick start
 
@@ -26,7 +31,7 @@ npx compose-checkup ~/homelab/immich
 npx compose-checkup docker-compose.yml --lang zh
 ```
 
-Requires Node.js 18+.
+Requires Node.js 18+. `include:` and `extends:` are resolved before checking, so inherited services are checked too.
 
 ## What it looks like
 
@@ -56,9 +61,9 @@ Try it on the bundled examples: `npx compose-checkup examples/bad` and
 
 | Severity | Checks |
 | --- | --- |
-| ✖ Error | YAML syntax errors (with line/column), host-port conflicts, bind-mount paths that don't exist, missing `env_file`, `${VAR}` used but not defined in `.env`, required `${VAR:?...}` missing/empty, `depends_on` a service that doesn't exist, `condition: service_healthy` on a service with no healthcheck, duplicate `container_name`, service with no `image:`/`build:` |
-| ⚠ Warning | `latest` or untagged images, no restart policy (won't survive a reboot), anonymous volumes, empty `.env` values, pass-through env vars that aren't defined, `privileged: true`, Docker socket mounts, mounting `/`, `SYS_ADMIN`/`ALL` capabilities, `network_mode: host` |
-| ℹ Tip | No healthcheck on a service others depend on, named volumes not declared at top level, data bind mounts you should make sure are in your backups |
+| ✖ Error | YAML syntax errors (with line/column), host-port conflicts (including port ranges), bind-mount paths that don't exist, missing `env_file`, `${VAR}` used but not defined in `.env`, required `${VAR:?...}` missing/empty, `depends_on` a service that doesn't exist, `condition: service_healthy` on a service with no working healthcheck, duplicate `container_name`, service with no `image:`/`build:`, missing/cyclic `include:` and `extends:` targets, undeclared secrets/configs/networks, secret/config files that don't exist, local `build:` contexts that don't exist |
+| ⚠ Warning | `latest` or untagged images, no restart policy (won't survive a reboot), anonymous volumes, empty `.env` values, pass-through env vars that aren't defined, `privileged: true`, Docker socket mounts, mounting `/`, `SYS_ADMIN`/`ALL` capabilities, `network_mode: host`, healthcheck with no `test`, invalid healthcheck durations, healthcheck `timeout` not shorter than `interval` |
+| ℹ Tip | No healthcheck on a service others depend on, named volumes not declared at top level, data bind mounts you should make sure are in your backups, services that only run under a profile |
 
 ## Options
 
@@ -74,6 +79,7 @@ Options:
   --no-fs-check     Skip checking whether bind-mount paths exist on this machine
                     (useful in CI, where your NAS paths don't exist)
   --strict          Exit non-zero on warnings too, not just errors
+  --fix-suggestions Append copy-paste fix snippets for findings that have one
   --no-color        Disable colored output
   -h, --help        Show this help
   -v, --version     Show version
@@ -105,7 +111,7 @@ container that never comes back after a reboot…).
 
 ## Contributing
 
-Issues and PRs welcome — especially:
+See [CONTRIBUTING.md](CONTRIBUTING.md). Issues and PRs welcome — especially:
 
 - **New rules** for mistakes you've actually made (include a minimal Compose
   snippet that triggers it).
